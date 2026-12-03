@@ -15,6 +15,8 @@ mod cpp_stock_policy;
 mod cpp_stock_trace;
 mod cpp_stock_trace_host;
 mod cpp_stock_job;
+mod dynlink;
+mod ffi;
 pub(crate) mod execution;
 pub(crate) mod host_device;
 mod io;

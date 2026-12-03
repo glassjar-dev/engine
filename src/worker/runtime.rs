@@ -99,7 +99,7 @@ impl VirtualTaskManager for UnsupportedTaskManager {
     /// Starts an asynchronous task will will run on a dedicated thread
     /// pulled from the worker pool that has a stateful thread local variable
     /// It is ok for this task to block execution and any async futures within its scope
-    fn task_wasm(&self, _task: TaskWasm<'_>) -> Result<(), WasiThreadError> {
+    fn task_wasm(&self, _task: TaskWasm) -> Result<(), WasiThreadError> {
         Err(WasiThreadError::Unsupported)
     }
 

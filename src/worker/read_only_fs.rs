@@ -51,10 +51,6 @@ impl FileSystem for ReadOnlyFs {
     fn new_open_options(&self) -> OpenOptions<'_> {
         OpenOptions::new(self)
     }
-
-    fn mount(&self, _: String, _: &Path, _: Box<dyn FileSystem + Send + Sync>) -> Result<()> {
-        Err(FsError::PermissionDenied)
-    }
 }
 
 impl FileOpener for ReadOnlyFs {

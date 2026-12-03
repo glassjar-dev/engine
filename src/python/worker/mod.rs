@@ -11,9 +11,11 @@ use crate::worker::{Program, stop};
 use debuggee::PythonDebuggee;
 
 // Single source of truth for these is `prefetch_urls` in lib.rs (warmed by the host).
-// glassjar-dev/python: CPython 3.15 for WASI with zlib, bz2, lzma, sqlite3 and C decimal.
-pub(crate) const WASM_URL: &str = "https://cdn.yousefabuhashem.com/python/3.15.2-glassjar1/python.wasm";
-pub(crate) const STDLIB_URL: &str = "https://cdn.yousefabuhashem.com/python/3.15.2-glassjar1/python-stdlib.tar.gz";
+// glassjar-dev/python: CPython 3.15 for WASI with zlib, bz2, lzma, sqlite3 and C decimal,
+// linked to host extension modules (see worker/dynlink.rs). The wheels built for it are
+// beside it: PACKAGE_INDEX in ts/python-packages.ts names the same directory.
+pub(crate) const WASM_URL: &str = "https://cdn.yousefabuhashem.com/python/3.15.2-glassjar2/python.wasm";
+pub(crate) const STDLIB_URL: &str = "https://cdn.yousefabuhashem.com/python/3.15.2-glassjar2/python-stdlib.tar.gz";
 
 const SITE_PACKAGES: &str = "/usr/local/lib/python3.15/site-packages";
 const SITECUSTOMIZE: &str = "import os\nif os.environ.get('GLASSJAR_CWD'):\n    os.chdir(os.environ['GLASSJAR_CWD'])\n";
@@ -49,6 +51,14 @@ async fn run(mut msg: WorkerStart, build_start: Instant) -> Result<WorkerOut<'st
         .map(HostDeviceFile::new)
         .transpose()
         .map_err(|e| format!("Invalid host device: {e}"))?;
+    // Experiment: another CPython build (Wasmer's WASIX one), chosen through the
+    // program's environment. Its standard library tar unpacks under /usr/local.
+    let env_value = |key: &str| program.start.env.iter().find(|(k, _)| k.as_str() == key).map(|(_, v)| v.clone());
+    let wasm_url = env_value("GLASSJAR_PYTHON_WASM").unwrap_or_else(|| WASM_URL.into());
+    let stdlib_url = env_value("GLASSJAR_PYTHON_STDLIB").unwrap_or_else(|| STDLIB_URL.into());
+    let site_packages = env_value("GLASSJAR_PYTHON_SITE").unwrap_or_else(|| SITE_PACKAGES.into());
+    let custom_runtime = wasm_url != WASM_URL;
+    let site_packages = site_packages.as_str();
     let fs = crate::worker::create_user_fs(FsNode::Dir(msg.fs))
         .await
         .map_err(|e| format!("Failed to prepare the filesystem: {e}"))?;
@@ -61,9 +71,9 @@ async fn run(mut msg: WorkerStart, build_start: Instant) -> Result<WorkerOut<'st
     // wasi-libc starts every program at `/`; Python imports sitecustomize at start-up,
     // before the script runs, so it can change to the directory the host asked for.
     if program.start.cwd.is_some() {
-        create_dir_all(&fs, std::path::Path::new(SITE_PACKAGES))
+        create_dir_all(&fs, std::path::Path::new(site_packages))
             .map_err(|e| format!("Failed to prepare site-packages: {e}"))?;
-        write_file(&fs, &format!("{SITE_PACKAGES}/sitecustomize.py"), SITECUSTOMIZE)
+        write_file(&fs, &format!("{site_packages}/sitecustomize.py"), SITECUSTOMIZE)
             .await
             .map_err(|e| format!("Failed to prepare the working directory: {e}"))?;
     }
@@ -82,8 +92,8 @@ async fn run(mut msg: WorkerStart, build_start: Instant) -> Result<WorkerOut<'st
     let snapshot = program.snapshot(&fs).await;
     let mut step = exec
         .step("python")
-        .binary(WASM_URL)
-        .sysroot(STDLIB_URL)
+        .binary(&wasm_url)
+        .sysroot(&stdlib_url)
         .fs(Box::new(fs))
         .args(if msg.is_debug { vec!["/_bridge.py", entry.as_str()] } else { vec![entry.as_str()] })
         .program(&program.start)
@@ -95,6 +105,9 @@ async fn run(mut msg: WorkerStart, build_start: Instant) -> Result<WorkerOut<'st
             ("PYTEST_ADDOPTS", "--capture=sys -p no:faulthandler -p no:cacheprovider"),
         ]);
 
+    if custom_runtime {
+        step = step.envs([("PYTHONHOME", "/usr/local")]);
+    }
     if let Some(debuggee) = debuggee {
         step = step.device_file("/__debug__", Box::new(debuggee.debug_file()));
     }

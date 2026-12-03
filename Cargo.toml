@@ -23,13 +23,13 @@ tar = "0.4"
 tsify = "0.5.6"
 wasm-bindgen="0.2"
 wasm-bindgen-futures = "0.4.58"
-wasmer = { version = "6.1.0", default-features = false, features = [
+wasmer = { version = "7.5.0", default-features = false, features = [
     "js",
     "js-default",
     "wasm-types-polyfill",
     "enable-serde",
 ] }
-wasmer-wasix = { version = "0.601.0", default-features = false, features = [
+wasmer-wasix = { version = "0.705.0", default-features = false, features = [
     "js",
     "js-default"
 ] }
@@ -37,7 +37,7 @@ web-sys = { version = '0.3.83', features = ['DedicatedWorkerGlobalScope', 'Event
 futures = "0.3.31"
 console_error_panic_hook = "0.1.7"
 async-trait = "0.1.89"
-wasmer-config = "0.601.0"
+wasmer-config = "0.705.0"
 instant = { version = "0.1", features = ["wasm-bindgen"] }
 serde_repr = "0.1.20"
 anyhow = "1.0"
@@ -48,3 +48,9 @@ serde_json = "1.0.149"
 sha2 = "0.10.9"
 regex = "1.12.3"
 derive_more = { version = "2", features = ["display"] }
+
+[patch.crates-io]
+# virtual-fs 0.705.0 with two changes. mount_fs.rs reads the clock through std, which
+# panics on wasm32-unknown-unknown: it imports web-time instead. cow_file.rs copied a
+# whole file when one that was only read was closed: it now copies only on a write.
+virtual-fs = { path = "patches/virtual-fs" }
