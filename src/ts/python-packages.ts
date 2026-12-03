@@ -5,14 +5,21 @@
  * Before a run, the engine looks at what the student's files import (and any
  * requirements.txt), resolves those names and their dependencies on PyPI, downloads each
  * package's pure-Python wheel (checked against PyPI's SHA-256), unpacks it, and mounts the
- * files into the interpreter's site-packages. Packages with compiled code can't run in the
- * browser; they are reported, and the program still runs.
+ * files into the interpreter's site-packages.
+ *
+ * PyPI has no wheels of compiled packages for this runtime. Those come from a package
+ * index: a directory of wheels built for it (numpy, pandas, ...) with an index.json that
+ * lists them. A project in the index is installed from there, at the version it was built
+ * at; a compiled package that is not in it is reported, and the program still runs.
  */
 import stdlibModules from './python-stdlib-modules.json' with { type: 'json' };
 
 export const PYTHON_VERSION = '3.15.2';
 export const SITE_PACKAGES = '/usr/local/lib/python3.15/site-packages';
 
+/** Wheels built for the runtime the engine runs (WASM_URL in python/worker/mod.rs). */
+export const PACKAGE_INDEX =
+  'https://cdn.yousefabuhashem.com/python/3.15.2-glassjar2/packages/index.json';
 const PYPI_JSON = 'https://pypi.org/pypi';
 const WHEEL_HOST = 'files.pythonhosted.org';
 const LIMITS = {
@@ -344,6 +351,41 @@ type PypiProject = {
   releases: Record<string, PypiFile[]>;
 };
 
+/** One wheel of a package index, as its index.json describes it. */
+type IndexedPackage = {
+  name: string;
+  version: string;
+  file: string;
+  sha256: string;
+  size: number;
+  requires: string[];
+};
+
+/** The wheels an index.json lists, by normalized project name. Anything malformed is left out. */
+export function parseIndex(json: unknown): Map<string, IndexedPackage> {
+  const packages = new Map<string, IndexedPackage>();
+  const listed = (json as { packages?: unknown } | null)?.packages;
+  if (!listed || typeof listed !== 'object') return packages;
+  for (const entry of Object.values(listed) as Partial<IndexedPackage>[]) {
+    if (
+      typeof entry?.name === 'string' &&
+      NAME.test(entry.name) &&
+      typeof entry.version === 'string' &&
+      parseVersion(entry.version) &&
+      typeof entry.file === 'string' &&
+      /^[A-Za-z0-9][A-Za-z0-9._+-]*\.whl$/.test(entry.file) &&
+      typeof entry.sha256 === 'string' &&
+      /^[0-9a-f]{64}$/.test(entry.sha256) &&
+      Number.isSafeInteger(entry.size) &&
+      entry.size! >= 0 &&
+      Array.isArray(entry.requires) &&
+      entry.requires.every((requirement) => typeof requirement === 'string')
+    )
+      packages.set(normalize(entry.name), entry as IndexedPackage);
+  }
+  return packages;
+}
+
 export type ResolvedPackage = {
   name: string;
   version: string;
@@ -376,8 +418,24 @@ export class PackageInstaller {
   private readonly projects = new Map<string, Promise<PypiProject | null>>();
   private readonly metadata = new Map<string, Promise<string[]>>();
   private readonly wheels = new Map<string, Promise<Map<string, Uint8Array>>>();
+  private indexed?: Promise<Map<string, IndexedPackage>>;
 
-  constructor(private readonly fetchImpl: Fetch = (url, init) => fetch(url, init)) {}
+  /** `indexUrl` is the index.json of a package index; its wheels are the files beside it. */
+  constructor(
+    private readonly fetchImpl: Fetch = (url, init) => fetch(url, init),
+    private readonly indexUrl?: string
+  ) {}
+
+  /** What the package index offers; nothing if there is none or it can't be read. */
+  private index(): Promise<Map<string, IndexedPackage>> {
+    this.indexed ??= this.indexUrl
+      ? this.fetchImpl(this.indexUrl).then(
+          async (response) => parseIndex(response.ok ? await response.json() : null),
+          () => new Map()
+        )
+      : Promise.resolve(new Map());
+    return this.indexed;
+  }
 
   private project(name: string): Promise<PypiProject | null> {
     const key = normalize(name);
@@ -411,8 +469,9 @@ export class PackageInstaller {
   }
 
   /**
-   * Resolves requirements and their dependencies to pure-Python wheels. Greedy: the newest
-   * release that fits every constraint seen so far for that project.
+   * Resolves requirements and their dependencies to wheels: the package index's, or else a
+   * pure-Python one from PyPI. Greedy: the newest release that fits every constraint seen
+   * so far for that project.
    */
   async resolve(
     requirements: string[],
@@ -424,11 +483,39 @@ export class PackageInstaller {
       const requirement = parseRequirement(text);
       if (requirement && NAME.test(requirement.name)) queue.push({ requirement, top: true });
     }
+    const enqueue = (dependencies: string[], extras: string[]) => {
+      for (const dependency of dependencies) {
+        const parsed = parseRequirement(dependency);
+        if (!parsed || !NAME.test(parsed.name)) continue;
+        if (parsed.marker && !markerMatches(parsed.marker, extras)) continue;
+        queue.push({ requirement: parsed, top: false });
+      }
+    };
     while (queue.length) {
       const { requirement, top } = queue.shift()!;
       const key = normalize(requirement.name);
       if (chosen.has(key)) continue;
       if (chosen.size >= LIMITS.packages) break;
+      const indexed = (await this.index()).get(key);
+      if (indexed) {
+        if (!satisfies(parseVersion(indexed.version)!, requirement.specifiers)) {
+          report({
+            kind: 'skipped',
+            message: `${indexed.name}: only version ${indexed.version} is built for the browser`
+          });
+          continue;
+        }
+        chosen.set(key, {
+          name: indexed.name,
+          version: indexed.version,
+          // A bare file name, so the wheel is always one of the index's own.
+          url: new URL(indexed.file, this.indexUrl).href,
+          sha256: indexed.sha256,
+          size: indexed.size
+        });
+        enqueue(indexed.requires, requirement.extras);
+        continue;
+      }
       const project = await this.project(requirement.name);
       if (!project) {
         if (top) report({ kind: 'skipped', message: `${requirement.name}: not found on PyPI` });
@@ -469,16 +556,10 @@ export class PackageInstaller {
         sha256: pick.wheel.digests.sha256,
         size: pick.wheel.size
       });
-      for (const dependency of await this.requiresDist(
-        requirement.name,
-        pick.version.text,
-        project
-      )) {
-        const parsed = parseRequirement(dependency);
-        if (!parsed || !NAME.test(parsed.name)) continue;
-        if (parsed.marker && !markerMatches(parsed.marker, requirement.extras)) continue;
-        queue.push({ requirement: parsed, top: false });
-      }
+      enqueue(
+        await this.requiresDist(requirement.name, pick.version.text, project),
+        requirement.extras
+      );
     }
     return [...chosen.values()];
   }
@@ -533,7 +614,7 @@ export class PackageInstaller {
     const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
-    if (digest !== pkg.sha256) throw new Error("download did not match PyPI's checksum");
+    if (digest !== pkg.sha256) throw new Error('download did not match its checksum');
     return wheelFiles(await unzip(bytes, LIMITS.unpackedBytes));
   }
 }
@@ -615,7 +696,7 @@ export async function unzip(
 // ── shared installs ──────────────────────────────────────────────────────────
 
 const shared = {
-  installer: undefined as PackageInstaller | undefined,
+  installers: new Map<string, PackageInstaller>(),
   sets: new Map<string, Promise<{ files: Record<string, Uint8Array>; notes: PackageStatus[] }>>()
 };
 
@@ -627,23 +708,28 @@ const shared = {
  */
 export async function pythonPackageFiles(
   fs: DirNode,
-  report: (status: PackageStatus) => void = () => {}
+  report: (status: PackageStatus) => void = () => {},
+  indexUrl = PACKAGE_INDEX
 ): Promise<Record<string, Uint8Array>> {
   const requirements = requirementsFor(fs);
   if (!requirements.length) return {};
-  const key = requirements.join('\n');
+  const key = [indexUrl, ...requirements].join('\n');
   let set = shared.sets.get(key);
   if (!set) {
-    shared.installer ??= new PackageInstaller();
-    const installer = shared.installer;
+    let installer = shared.installers.get(indexUrl);
+    if (!installer) {
+      installer = new PackageInstaller(undefined, indexUrl);
+      shared.installers.set(indexUrl, installer);
+    }
+    const resolver = installer;
     const notes: PackageStatus[] = [];
     const collect = (status: PackageStatus) => {
       if (status.kind === 'skipped') notes.push(status);
       else report(status);
     };
-    set = installer
+    set = resolver
       .resolve(requirements, collect)
-      .then(async (resolved) => ({ files: await installer.install(resolved, collect), notes }));
+      .then(async (resolved) => ({ files: await resolver.install(resolved, collect), notes }));
     shared.sets.set(key, set);
     set.catch(() => shared.sets.delete(key));
   }

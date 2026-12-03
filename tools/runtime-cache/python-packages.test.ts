@@ -329,3 +329,64 @@ test('concurrent callers share one install and both hear what was skipped', asyn
     );
   assert.deepEqual(await P.pythonPackageFiles({ 'main.py': 'print(1)\n' }), {});
 });
+
+test('installs what a package index lists from it, and the rest from PyPI', async () => {
+  const pypi = fakePypi({
+    pluggy: { versions: { '1.6.0': { files: [{}] } } },
+    numpy: { versions: { '2.3.0': { files: [{ tag: 'cp315-cp315-manylinux_2_28_x86_64' }] } } }
+  });
+  const wheel = (name: string) => zip({ [`${name}/__init__.py`]: 'BUILT = "for the browser"\n' });
+  const entry = (name: string, version: string, requires: string[] = [], body = wheel(name)) => ({
+    name,
+    version,
+    file: `${name}-${version}-cp315-cp315-wasi_wasm32.whl`,
+    sha256: createHash('sha256').update(body).digest('hex'),
+    size: body.length,
+    requires
+  });
+  const index = {
+    packages: {
+      numpy: entry('numpy', '2.5.5'),
+      pandas: entry('pandas', '3.1.2', ['numpy>=2.3', 'pluggy', 'tzdata; sys_platform == "win32"']),
+      tampered: { ...entry('tampered', '1.0'), sha256: '0'.repeat(64) },
+      elsewhere: { ...entry('elsewhere', '1.0'), file: '../elsewhere-1.0-py3-none-any.whl' }
+    }
+  };
+  const base = 'https://cdn.example/python/packages/';
+  const fetch = async (url: string) => {
+    if (url === base + 'index.json') return new Response(JSON.stringify(index));
+    const name = /^https:\/\/cdn\.example\/python\/packages\/([a-z]+)-/.exec(url)?.[1];
+    return name ? new Response(wheel(name)) : pypi.fetch(url);
+  };
+  const installer = new P.PackageInstaller(fetch, base + 'index.json');
+  const notes: string[] = [];
+  const report = (s: { message: string }) => notes.push(s.message);
+  const resolved = await installer.resolve(['pandas', 'numpy<2', 'tampered', 'elsewhere'], report);
+  assert.deepEqual(
+    resolved.map((p: { url: string }) => p.url),
+    [
+      base + 'pandas-3.1.2-cp315-cp315-wasi_wasm32.whl',
+      base + 'tampered-1.0-cp315-cp315-wasi_wasm32.whl',
+      base + 'numpy-2.5.5-cp315-cp315-wasi_wasm32.whl',
+      'https://files.pythonhosted.org/packages/pluggy/0/pluggy-1.6.0-py3-none-any.whl'
+    ]
+  );
+  assert.deepEqual(notes, [
+    'numpy: only version 2.5.5 is built for the browser',
+    'elsewhere: not found on PyPI'
+  ]);
+  assert.ok(
+    !pypi.requests.some((u) => /numpy|pandas|tzdata/.test(u)),
+    'indexed projects skip PyPI'
+  );
+
+  const files = await installer.install(resolved, report);
+  const site = '/usr/local/lib/python3.15/site-packages';
+  assert.deepEqual(Object.keys(files).sort(), [
+    `${site}/numpy/__init__.py`,
+    `${site}/pandas/__init__.py`,
+    `${site}/pluggy-1.6.0.dist-info/METADATA`,
+    `${site}/pluggy/__init__.py`
+  ]);
+  assert.ok(notes.includes('tampered: download did not match its checksum'), notes.join('; '));
+});

@@ -52,10 +52,17 @@ export interface CppPerformanceOptions {
 }
 export interface PythonOptions {
   /**
-   * Install the pure-Python packages a program imports (and any requirements.txt) from
-   * PyPI before each run, like `pip install`. Off by default: it fetches from pypi.org.
+   * Install the packages a program imports (and any requirements.txt) before each run,
+   * like `pip install`: compiled ones such as numpy from the package index, pure-Python
+   * ones from PyPI. Off by default: it fetches from pypi.org.
    */
   packages?: boolean;
+  /**
+   * The index.json of a package index: wheels built for this runtime, compiled packages
+   * such as numpy among them. Projects it lists are installed from it instead of PyPI.
+   * Defaults to the index published with the runtime.
+   */
+  packageIndex?: string;
   /** Progress and notes from package installs, e.g. a package with compiled code. */
   onPackageStatus?: (status: PackageStatus) => void;
 }
@@ -272,6 +279,10 @@ export class Engine {
     if (python)
       capturedOptions.python = {
         packages: !!python.packages,
+        packageIndex:
+          typeof python.packageIndex === 'string'
+            ? new URL(python.packageIndex, globalThis.location?.href).href
+            : undefined,
         onPackageStatus:
           typeof python.onPackageStatus === 'function' ? python.onPackageStatus : undefined
       };
@@ -496,7 +507,7 @@ export class Engine {
     };
     let files: Record<string, Uint8Array> = {};
     try {
-      files = await pythonPackageFiles(this.fs, report);
+      files = await pythonPackageFiles(this.fs, report, this.python?.packageIndex);
     } catch (error) {
       report({
         kind: 'skipped',
