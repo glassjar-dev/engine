@@ -12,16 +12,6 @@ export async function createEngineBackend(opts: BackendOptions): Promise<Backend
   const { Engine } = await import('glassjar');
   const engine = await Engine.create(opts.lang);
   engine.debugger.enabled = true;
-  // Experiment: run the Python tests on another CPython build (see src/python/worker/mod.rs).
-  if (opts.lang === 'python' && process.env.GLASSJAR_PYTHON_WASM)
-    engine.program = {
-      env: {
-        GLASSJAR_PYTHON_WASM: process.env.GLASSJAR_PYTHON_WASM,
-        GLASSJAR_PYTHON_STDLIB: process.env.GLASSJAR_PYTHON_STDLIB ?? '',
-        GLASSJAR_PYTHON_SITE:
-          process.env.GLASSJAR_PYTHON_SITE ?? '/usr/local/lib/python3.13/site-packages'
-      }
-    };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   engine.fs = opts.fsNode as unknown as any;
 

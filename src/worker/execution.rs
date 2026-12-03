@@ -289,8 +289,6 @@ impl<'a> Step<'a> {
         let Some(binary_loc) = &self.binary else {
             return Err(RuntimeError::new("No binary specified"));
         };
-        let trace = self.envs.iter().any(|(k, _)| k == "GLASSJAR_TRACE") ;
-        trace_phase(trace, "begin");
 
         /* In debug mode, we need to instrument the binary */
         let mut debugger = None;
@@ -366,7 +364,6 @@ impl<'a> Step<'a> {
             module
         };
 
-        trace_phase(trace, "module ready");
         /* Fetch the sysroot and union into the vfs if needed */
         if let Some(sysroot_loc) = &self.sysroot {
             let cached = SYSROOTS.with(|s| s.borrow().get(sysroot_loc).cloned());
@@ -410,7 +407,6 @@ impl<'a> Step<'a> {
                 .ensure("Registered device file")?;
         }
 
-        trace_phase(trace, "filesystem ready");
         /* Configure a fresh Wasmer WASI environment and Instance on every invocation. */
         let instance_start = instant::Instant::now();
         for (k, v) in &self.envs {
@@ -442,7 +438,6 @@ impl<'a> Step<'a> {
             .add_preopen_dir("/")
             .ensure("Preopened root directory")?;
 
-        trace_phase(trace, "environment built");
         let mut dynamic = false;
         /* Instantiate and run the binary */
         let instance = if let Some(debugger) = debugger {
@@ -475,8 +470,8 @@ impl<'a> Step<'a> {
             wasi_func_env.initialize(&mut store, instance.clone()).ensure("Initialized stock compiler WASI")?;
             instance
         } else if super::dynlink::loads(&module) {
-            // A dynamically linked WASI program: our loader puts it and its libraries in
-            // one memory and serves dlopen. WASI is built by hand so poll_oneoff is wrapped.
+            // A program that loads shared modules (Python and its extension modules): our
+            // loader puts them in one memory and serves dlopen.
             let wasi_env = builder.build().ensure("Built WASI environment")?;
             let mut wasi_func_env = WasiFunctionEnv::new(&mut store, wasi_env);
             let mut imports = wasmer_wasix::generate_import_object_from_env(&mut store, &wasi_func_env.env, wasmer_wasix::WasiVersion::Snapshot1);
@@ -484,14 +479,6 @@ impl<'a> Step<'a> {
             let fs: Arc<dyn FileSystem + Send + Sync> = Arc::new(self.exec.fs.clone());
             dynamic = true;
             super::dynlink::instantiate(&mut store, module.clone(), &mut wasi_func_env, imports, fs)?
-        } else if module.custom_sections("dylink.0").next().is_some() {
-            // A dynamically linked main module (WASIX): Wasmer's linker lays out memory,
-            // loads the libraries it needs and serves dlopen. It builds the imports itself,
-            // so poll_oneoff is not wrapped on this path.
-            let (instance, _env) = builder
-                .instantiate(module.clone(), &mut store)
-                .map_err(|e| RuntimeError::new(format!("Linked dynamic module: {e:?}")))?;
-            instance
         } else {
             // Built by hand, like the debug path, so poll_oneoff can be wrapped.
             let wasi_env = builder.build().ensure("Built WASI environment")?;
@@ -512,7 +499,6 @@ impl<'a> Step<'a> {
             });
         }
 
-        trace_phase(trace, "instantiated");
         let start = instance
             .exports
             .get_function("_start")
@@ -520,7 +506,6 @@ impl<'a> Step<'a> {
 
         /* Prevent `exit(0)` from being treated as an error */
         let outcome = start.call(&mut store, &[]);
-        trace_phase(trace, "program finished");
         if dynamic {
             super::dynlink::finish();
         }
@@ -685,21 +670,4 @@ fn poll_oneoff_immediate_zero(
     }
     let result = wasi_poll.call(&mut store, &[Value::I32(subscriptions), Value::I32(events), Value::I32(count), Value::I32(written)])?;
     Ok(result.first().and_then(Value::i32).unwrap_or(0))
-}
-
-thread_local! { static TRACE_START: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) }; }
-
-/// Experiment: logs the time since the step started, when GLASSJAR_TRACE is in its environment.
-fn trace_phase(on: bool, name: &str) {
-    if !on { return; }
-    let now = js_sys::Date::now();
-    let performance = js_sys::Reflect::get(&js_sys::global(), &"performance".into()).ok();
-    let now = performance
-        .and_then(|p| js_sys::Reflect::get(&p, &"now".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()).and_then(|f| f.call0(&p).ok()))
-        .and_then(|v| v.as_f64())
-        .unwrap_or(now);
-    if name == "begin" { TRACE_START.with(|t| t.set(now)); }
-    let elapsed = now - TRACE_START.with(|t| t.get());
-    let log = js_sys::Function::new_with_args("m", "console.log(m)");
-    let _ = log.call1(&JsValue::UNDEFINED, &format!("[trace] {elapsed:8.2} ms  {name}").into());
 }

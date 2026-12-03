@@ -4,13 +4,14 @@ import { createServer } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// Experiment: CPU-profile the engine's worker while it runs one Python program many times.
-//   node wasix-profile.mjs <dist dir> <ours|wasix> <runtime dir> [out.cpuprofile]
+// CPU-profiles the engine's worker while it runs one Python program many times.
+//   node profile.mjs <dist dir> <release dir> [out.cpuprofile]
+// <release dir> stands in for the runtime's directory on the CDN, as in bench.mjs.
 // Prints the functions with the most self time, and total time under a few named roots.
 assert.ok(process.env.PLAYWRIGHT_MODULE, 'Set PLAYWRIGHT_MODULE to an installed Playwright module');
 const { chromium } = await import(pathToFileURL(resolve(process.env.PLAYWRIGHT_MODULE)).href);
-const [dist, mode, runtime, out] = process.argv.slice(2);
-const CDN = 'https://cdn.yousefabuhashem.com/python/3.15.2-glassjar1/';
+const [dist, release, out] = process.argv.slice(2);
+const CDN = 'https://cdn.yousefabuhashem.com/python/3.15.2-glassjar2/';
 const source = process.env.SOURCE ?? 'print("hi")';
 const runs = Number(process.env.RUNS ?? 30);
 
@@ -33,7 +34,7 @@ window.run = async (files, env) => {
 window.ready = true;
 </script>`;
 const types = { '.js': 'text/javascript', '.wasm': 'application/wasm' };
-const roots = { '/dist/': dist, '/runtime/': runtime, '/site/': process.env.SITE_DIR };
+const roots = { '/dist/': dist, '/site/': process.env.SITE_DIR };
 const server = createServer(async (request, response) => {
   response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
@@ -56,7 +57,7 @@ try {
   const context = await browser.newContext();
   await context.route(CDN + '**', async (route) => {
     await route.fulfill({
-      body: await readFile(join(runtime, 'ours-' + route.request().url().slice(CDN.length))),
+      body: await readFile(join(release, route.request().url().slice(CDN.length))),
       headers: { 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin' }
     });
   });
@@ -86,27 +87,22 @@ try {
   await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: false });
   await page.goto(origin + '/');
   await page.waitForFunction(() => window.ready, null, { timeout: 120_000 });
-  const env = mode === 'wasix'
-    ? { GLASSJAR_PYTHON_WASM: origin + '/runtime/' + (process.env.WASIX_WASM ?? 'python.wasm'), GLASSJAR_PYTHON_STDLIB: origin + '/runtime/' + (process.env.WASIX_STDLIB ?? 'python-stdlib.tar.gz'), GLASSJAR_PYTHON_SITE: '/usr/local/lib/python3.13/site-packages' }
-    : mode === 'dyn'
-      ? { GLASSJAR_PYTHON_WASM: origin + '/runtime/' + (process.env.DYN_WASM ?? 'python-dyn.wasm'), GLASSJAR_PYTHON_STDLIB: origin + '/runtime/python-dyn-stdlib.tar.gz', GLASSJAR_PYTHON_SITE: '/usr/local/lib/python3.15/site-packages' }
-      : {};
+  const env = JSON.parse(process.env.GUEST_ENV ?? '{}');
   if (process.env.SITE_DIR) {
     // Mount every file of the packages named in PACKAGES under site-packages.
     const walk = async (directory, prefix) => (await Promise.all((await readdir(directory, { withFileTypes: true }))
       .filter((e) => e.name !== 'tests' && !e.name.endsWith('.pyi'))
       .map((e) => e.isDirectory() ? walk(join(directory, e.name), prefix + e.name + '/') : [prefix + e.name]))).flat();
     const names = (await Promise.all((process.env.PACKAGES ?? 'numpy').split(',').map((name) => walk(join(process.env.SITE_DIR, name), name + '/')))).flat();
-    await page.evaluate(([names, root]) => window.mount(names, root), [names, env.GLASSJAR_PYTHON_SITE]);
+    await page.evaluate(([names, root]) => window.mount(names, root), [names, '/usr/local/lib/python3.15/site-packages']);
   }
-  Object.assign(env, JSON.parse(process.env.GUEST_ENV ?? '{}'));
   const times = [];
   for (let i = 0; i < runs; i++) {
     const result = await page.evaluate(([files, env]) => window.run(files, env), [{ 'main.py': source }, env]);
     assert.equal(result.exitCode, 0, result.error);
     times.push(result.ms);
   }
-  console.log(`${mode}: ${runs} runs, median ${times.sort((a, b) => a - b)[runs >> 1].toFixed(1)} ms, ${workers.size} worker(s)`);
+  console.log(`${runs} runs, median ${times.sort((a, b) => a - b)[runs >> 1].toFixed(1)} ms, ${workers.size} worker(s)`);
   for (const [sessionId] of workers) {
     const result = await Promise.race([send(sessionId, 'Profiler.stop'), new Promise((r) => setTimeout(() => r(null), 5000))]);
     if (!result?.profile) continue;

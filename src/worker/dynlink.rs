@@ -4,7 +4,7 @@
 //! libraries it names, in one memory and one function table, and serves `dlopen`/`dlsym`
 //! so the program can load more while it runs: this is how CPython imports compiled
 //! extension modules. The format is the WebAssembly tool-conventions "dylink.0" one that
-//! the stock WASI SDK emits. Programs built for WASIX go through Wasmer's own linker.
+//! the stock WASI SDK emits.
 //!
 //! The program may instead be an ordinary fixed-address one that hosts shared libraries:
 //! it exports its symbols, memory, table and stack pointer, imports `dlopen` from here,
@@ -60,11 +60,9 @@ fn text(error: impl std::fmt::Display) -> String {
 }
 
 /// True for a program this loader runs: one that hosts shared libraries, or a dynamically
-/// linked one (a "dylink.0" section) that is not built for WASIX.
+/// linked one (a "dylink.0" section).
 pub fn loads(module: &Module) -> bool {
-    provides(module).is_some()
-        || (module.custom_sections("dylink.0").next().is_some()
-            && !module.imports().any(|import| import.module().starts_with("wasix_")))
+    provides(module).is_some() || module.custom_sections("dylink.0").next().is_some()
 }
 
 /// The libraries linked into a hosting program: the names in its "provides" section.

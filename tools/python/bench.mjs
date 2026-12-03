@@ -4,17 +4,20 @@ import { createServer } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// Experiment: time Python programs in Chromium on one engine build with one Python runtime.
-//   node wasix-bench.mjs <dist dir> <ours|wasix> <runtime dir> [site-packages dir]
-// <runtime dir> holds ours-python.wasm / ours-python-stdlib.tar.gz (copies of the CDN files,
-// served locally so no run pays for the network) and python.wasm / python-stdlib.tar.gz
-// (Wasmer's WASIX CPython 3.13). Prints one JSON object.
+// Times Python programs in Chromium on one engine build.
+//   node bench.mjs <dist dir> <release dir> [site-packages dir]
+// <release dir> stands in for the runtime's directory on the CDN (python.wasm,
+// python-stdlib.tar.gz, packages/), so no run pays for the network and a runtime can be
+// tried before it is published. Files under [site-packages dir] are mounted for the
+// packages named in PACKAGES. Prints one JSON object.
+//   INSTALL=1   let the engine install what a program imports
+//   REAL_CDN=1  fetch from the CDN itself
 assert.ok(process.env.PLAYWRIGHT_MODULE, 'Set PLAYWRIGHT_MODULE to an installed Playwright module');
 const { chromium } = await import(pathToFileURL(resolve(process.env.PLAYWRIGHT_MODULE)).href);
-const [dist, mode, runtime, site] = process.argv.slice(2);
-assert.ok(dist && runtime && ['ours', 'wasix', 'dyn'].includes(mode));
+const [dist, release, site] = process.argv.slice(2);
+assert.ok(dist && release);
 const CDN = 'https://cdn.yousefabuhashem.com/python/3.15.2-glassjar2/';
-const SITE = `/usr/local/lib/python${mode === 'dyn' ? '3.15' : '3.13'}/site-packages`;
+const SITE = '/usr/local/lib/python3.15/site-packages';
 
 async function walk(directory, prefix = '') {
   const found = [];
@@ -32,8 +35,7 @@ if (site) for (const name of packages) siteFiles.push(...(await walk(join(site, 
 
 const html = `<script type="module">
 import { Engine } from '/dist/glassjar.js';
-// INDEX: a package index directory; the engine then installs what a program imports.
-const engine = await Engine.create('python', { wasmUrl: '/dist/engine_bg.wasm'${process.env.INDEX || process.env.INSTALL ? `, python: { packages: true, ${process.env.INDEX ? "packageIndex: '/wheels/index.json', " : ''}onPackageStatus: (s) => console.log(s.kind, s.message) }` : ''} });
+const engine = await Engine.create('python', { wasmUrl: '/dist/engine_bg.wasm'${process.env.INSTALL ? ', python: { packages: true, onPackageStatus: (s) => console.log(s.kind, s.message) }' : ''} });
 const decoder = new TextDecoder();
 let stdout = '', stderr = '';
 engine.stdout.on('data', (b) => (stdout += decoder.decode(b)));
@@ -64,7 +66,7 @@ window.run = async (files, env, debug) => {
 window.ready = true;
 </script>`;
 const types = { '.js': 'text/javascript', '.wasm': 'application/wasm' };
-const roots = { '/dist/': dist, '/runtime/': runtime, '/site/': site, '/wheels/': process.env.INDEX };
+const roots = { '/dist/': dist, '/site/': site };
 const server = createServer(async (request, response) => {
   response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
@@ -84,16 +86,12 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const origin = `http://127.0.0.1:${server.address().port}`;
 const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
 const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
-const report = { mode, dist, browser: browser.version() };
+const report = { dist, browser: browser.version() };
 try {
   const context = await browser.newContext();
-  // Our runtime's CDN files come from disk, so cold runs compare compile and unpack, not the network.
-  // REAL_CDN: fetch from the CDN itself, to check what is published.
   if (!process.env.REAL_CDN) await context.route(CDN + '**', async (route) => {
-    // RELEASE: a release directory to serve as the CDN's; else the runtime dir's ours-* files.
-    const name = route.request().url().slice(CDN.length);
     await route.fulfill({
-      body: await readFile(process.env.RELEASE ? join(process.env.RELEASE, name) : join(runtime, 'ours-' + name)),
+      body: await readFile(join(release, route.request().url().slice(CDN.length))),
       headers: { 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin', 'Content-Type': 'application/octet-stream' }
     });
   });
@@ -101,12 +99,7 @@ try {
   page.on('console', (message) => process.env.VERBOSE && console.error('[page]', message.text()));
   await page.goto(origin + '/');
   await page.waitForFunction(() => window.ready, null, { timeout: 120_000 });
-  // 'wasix' is Wasmer's CPython 3.13; 'dyn' is our CPython 3.15 built as a dynamically linked program.
-  const names = mode === 'dyn' ? [process.env.DYN_WASM ?? 'python-dyn.wasm', process.env.DYN_STDLIB ?? 'python-dyn-stdlib.tar.gz'] : [process.env.WASIX_WASM ?? 'python.wasm', process.env.WASIX_STDLIB ?? 'python-stdlib.tar.gz'];
-  const env = mode === 'ours'
-    ? {}
-    : { GLASSJAR_PYTHON_WASM: origin + '/runtime/' + names[0], GLASSJAR_PYTHON_STDLIB: origin + '/runtime/' + names[1], GLASSJAR_PYTHON_SITE: SITE };
-  Object.assign(env, JSON.parse(process.env.GUEST_ENV ?? '{}'));
+  const env = JSON.parse(process.env.GUEST_ENV ?? '{}');
   const run = async (source, debug = false) => {
     const result = await page.evaluate(([files, env, debug]) => window.run(files, env, debug), [{ 'main.py': source }, env, debug]);
     if (result.exitCode !== 0) throw new Error(`exit ${result.exitCode} ${result.type} ${result.error ?? ''}\n${result.stdout}\n${result.stderr}`);
@@ -130,7 +123,6 @@ try {
   if (process.env.SOURCE) await timed('custom', process.env.SOURCE, Number(process.env.REPEATS ?? 5));
   await timed('hello', 'import sys\nprint("hello", sys.version.split()[0], sys.platform)');
   await timed('sleep', 'import time, select\ntime.sleep(0)\ntime.sleep(0.01)\nprint(select.select([], [], [], 0))', 1);
-  // Timed from outside, as whole runs: the guest clocks of the two runtimes are not comparable.
   await timed('loop', 'total = 0\nfor i in range(2_000_000): total += i * i % 7\nprint(total)', 3);
   await timed('calls', 'def fib(n): return n if n < 2 else fib(n - 1) + fib(n - 2)\nprint(fib(27))', 3);
   await timed('data', 'words = {}\nfor i in range(300_000): words[str(i % 5000)] = words.get(str(i % 5000), 0) + 1\nprint(len(",".join(sorted(words))))', 3);
@@ -138,7 +130,7 @@ try {
   // The debugger on, no breakpoints: the Python bridge (sys.monitoring) runs the program.
   await timed('debug_loop', 'total = 0\nfor i in range(200_000): total += i * i % 7\nprint(total)', 3, true);
   await timed('stdlib', 'import json, re, decimal, sqlite3, zlib, datetime, collections, dataclasses, pathlib, random\nprint(len(zlib.compress(json.dumps(list(range(1000))).encode())), sqlite3.connect(":memory:").execute("select 6*7").fetchone())');
-  if (mode === 'dyn' && packages.includes('nativepkg')) {
+  if (site && packages.includes('nativepkg')) {
     report.mount = await page.evaluate(([names, root]) => window.mount(names, root), [siteFiles, SITE]);
     await timed('native', [
       'import time',
@@ -151,7 +143,7 @@ try {
       'print(fastsum.__file__.split("/")[-1], f"C {tc * 1000:.1f} ms, Python {tp * 1000:.0f} ms", fastsum.norm([3.0, 8.0, 0.0, 0.0]), fastsum.apply(lambda v: v * 2, 21), xxlimited.foo(2, 3), x.demo_attr)'
     ].join('\n'), 3);
   }
-  if (mode !== 'ours' && packages.includes('numpy')) {
+  if (site && packages.includes('numpy')) {
     report.mount = await page.evaluate(([names, root]) => window.mount(names, root), [siteFiles, SITE]);
     await timed('hello_with_packages_mounted', 'print("hello")');
     await timed('numpy_import', 'import numpy as np\nprint(np.__version__)', 3);
