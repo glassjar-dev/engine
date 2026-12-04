@@ -1,5 +1,5 @@
 use instant::Duration;
-use std::future::ready;
+use std::task::{Context, Poll};
 use std::pin::Pin;
 use std::sync::Arc;
 use wasmer_wasix::runtime::Runtime;
@@ -80,9 +80,9 @@ impl VirtualTaskManager for UnsupportedTaskManager {
     /// for that.
     fn sleep_now(
         &self,
-        _time: Duration,
+        time: Duration,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + Sync + 'static>> {
-        Box::pin(ready(()))
+        Box::pin(Sleep { deadline: js_sys::Date::now() + time.as_secs_f64() * 1000.0 })
     }
 
     /// Starts an asynchronous task that will run on a shared worker pool
@@ -124,5 +124,37 @@ impl VirtualTaskManager for UnsupportedTaskManager {
         _task: Box<dyn FnOnce(wasmer::Module) + Send + 'static>,
     ) -> Result<(), WasiThreadError> {
         Err(WasiThreadError::Unsupported)
+    }
+}
+
+/// How a program sleeps. Nothing else runs on the worker's thread while it waits, so the
+/// worker blocks, in slices: between them, what the sleep is raced against (a poll for
+/// input, say) gets another look.
+struct Sleep {
+    /// On the wall clock (`Date.now()`), in milliseconds.
+    deadline: f64,
+}
+
+impl Future for Sleep {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        const SLICE_MS: f64 = 10.0;
+        thread_local! {
+            /// Never notified: waiting on it is only a way to block for a while.
+            static CELL: js_sys::Int32Array = js_sys::Int32Array::new(&js_sys::SharedArrayBuffer::new(4));
+        }
+        let left = self.deadline - js_sys::Date::now();
+        if left <= 0.0 {
+            return Poll::Ready(());
+        }
+        CELL.with(|cell| {
+            let _ = js_sys::Atomics::wait_with_timeout(cell, 0, 0, left.min(SLICE_MS));
+        });
+        if js_sys::Date::now() >= self.deadline {
+            return Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
 }
