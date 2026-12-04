@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 assert.ok(process.env.PLAYWRIGHT_MODULE, 'Set PLAYWRIGHT_MODULE to an installed Playwright module');
 const { chromium } = await import(pathToFileURL(resolve(process.env.PLAYWRIGHT_MODULE)).href);
 const [dist, release, out] = process.argv.slice(2);
-const CDN = 'https://cdn.yousefabuhashem.com/python/3.15.2-glassjar2/';
+const CDN = 'https://cdn.yousefabuhashem.com/python/3.15.2-glassjar3/';
 const source = process.env.SOURCE ?? 'print("hi")';
 const runs = Number(process.env.RUNS ?? 30);
 

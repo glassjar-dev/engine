@@ -19,7 +19,7 @@ export const SITE_PACKAGES = '/usr/local/lib/python3.15/site-packages';
 
 /** Wheels built for the runtime the engine runs (WASM_URL in python/worker/mod.rs). */
 export const PACKAGE_INDEX =
-  'https://cdn.yousefabuhashem.com/python/3.15.2-glassjar2/packages/index.json';
+  'https://cdn.yousefabuhashem.com/python/3.15.2-glassjar3/packages/index.json';
 const PYPI_JSON = 'https://pypi.org/pypi';
 const WHEEL_HOST = 'files.pythonhosted.org';
 const LIMITS = {

@@ -16,7 +16,7 @@ assert.ok(process.env.PLAYWRIGHT_MODULE, 'Set PLAYWRIGHT_MODULE to an installed 
 const { chromium } = await import(pathToFileURL(resolve(process.env.PLAYWRIGHT_MODULE)).href);
 const [dist, release, site] = process.argv.slice(2);
 assert.ok(dist && release);
-const CDN = 'https://cdn.yousefabuhashem.com/python/3.15.2-glassjar2/';
+const CDN = 'https://cdn.yousefabuhashem.com/python/3.15.2-glassjar3/';
 const SITE = '/usr/local/lib/python3.15/site-packages';
 
 async function walk(directory, prefix = '') {

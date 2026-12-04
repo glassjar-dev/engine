@@ -14,8 +14,8 @@ use debuggee::PythonDebuggee;
 // glassjar-dev/python: CPython 3.15 for WASI with zlib, bz2, lzma, sqlite3 and C decimal,
 // linked to host extension modules (see worker/dynlink.rs). The wheels built for it are
 // beside it: PACKAGE_INDEX in ts/python-packages.ts names the same directory.
-pub(crate) const WASM_URL: &str = "https://cdn.yousefabuhashem.com/python/3.15.2-glassjar2/python.wasm";
-pub(crate) const STDLIB_URL: &str = "https://cdn.yousefabuhashem.com/python/3.15.2-glassjar2/python-stdlib.tar.gz";
+pub(crate) const WASM_URL: &str = "https://cdn.yousefabuhashem.com/python/3.15.2-glassjar3/python.wasm";
+pub(crate) const STDLIB_URL: &str = "https://cdn.yousefabuhashem.com/python/3.15.2-glassjar3/python-stdlib.tar.gz";
 
 const SITE_PACKAGES: &str = "/usr/local/lib/python3.15/site-packages";
 const SITECUSTOMIZE: &str = "import os\nif os.environ.get('GLASSJAR_CWD'):\n    os.chdir(os.environ['GLASSJAR_CWD'])\n";
