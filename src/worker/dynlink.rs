@@ -21,7 +21,7 @@ use wasmer::js::AsJs;
 use wasmer::{
     AsEngineRef, AsStoreMut, AsStoreRef, Extern, ExternType, Function, FunctionEnv, FunctionEnvMut,
     FunctionType, Global, Imports, Instance, Memory, MemoryType, Module, RuntimeError, Store,
-    Table, TableType, Type, Value,
+    Table, TableType, Tag, TagType, Type, Value,
 };
 use wasmer_wasix::virtual_fs::{AsyncReadExt, FileSystem};
 use wasmer_wasix::{WasiFunctionEnv, WasiModuleInstanceHandles, WasiModuleTreeHandles};
@@ -187,6 +187,8 @@ struct Loader {
     memory: Memory,
     table: Table,
     stack_pointer: Global,
+    /// Exception tags no library defines, such as the one C++ throws with.
+    tags: HashMap<String, Tag>,
     wasi: Imports,
     /// libffi's callers, by signature: each is a slot in the table.
     ffi_callers: HashMap<String, u32>,
@@ -225,6 +227,19 @@ fn lookup_function(name: &str) -> Option<Function> {
 }
 
 impl Loader {
+    /// Every module has to share a tag for a throw in one to be caught in another. A
+    /// library may define it, as libsetjmp does the one longjmp throws; the C++ one no
+    /// library defines, so the first to ask for it makes it.
+    fn tag(&mut self, store: &mut impl AsStoreMut, name: &str, ty: &TagType) -> Tag {
+        let defined = self.definers.get(name).and_then(|&index| {
+            let instance = self.libraries[index].instance.as_ref()?;
+            instance.exports.get::<Tag>(name).ok().cloned()
+        });
+        defined.unwrap_or_else(|| {
+            self.tags.entry(name.to_string()).or_insert_with(|| Tag::new(store, ty.params.clone())).clone()
+        })
+    }
+
     fn function(&self, name: &str) -> Option<Function> {
         if let Some(&index) = self.definers.get(name) {
             let instance = self.libraries[index].instance.as_ref()?;
@@ -374,6 +389,7 @@ impl Loader {
                 ("env", "__memory_base", _) => Global::new(store, Value::I32(memory_base)).into(),
                 ("env", "__table_base", _) => Global::new(store, Value::I32(table_base)).into(),
                 ("env", _, ExternType::Function(ty)) => self.bind_function(store, &name, ty).into(),
+                ("env", _, ExternType::Tag(ty)) => self.tag(store, &name, &ty).into(),
                 ("GOT.mem" | "GOT.func", _, _) => {
                     let function = module == "GOT.func";
                     self.got_entry(store, function, &name, weak.contains(&name)).into()
@@ -823,6 +839,7 @@ impl Loader {
             ffi_callers: HashMap::new(),
             ffi_closures: HashMap::new(),
             ffi_free_slots: Vec::new(),
+            tags: HashMap::new(),
             dl_error: None,
             dl_error_buffer: 0,
         }
