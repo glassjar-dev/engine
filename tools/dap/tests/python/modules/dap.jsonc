@@ -1,0 +1,74 @@
+// An imported module is a leaf. Expanded, json alone uses up the pause's node budget
+// and every variable after it loses its children.
+{
+  "lang": "python",
+  "steps": [
+    {
+      "type": "request",
+      "command": "setBreakpoints",
+      "arguments": {
+        "source": { "path": "main.py" },
+        "breakpoints": [{ "line": 4 }]
+      }
+    },
+    { "type": "response", "body": {} },
+    { "type": "request", "command": "configurationDone", "arguments": {} },
+    {
+      "type": "event",
+      "event": "stopped",
+      "body": { "reason": "breakpoint", "threadId": "${{thread}}" },
+      "$timeout": 30000
+    },
+    {
+      "type": "request",
+      "command": "stackTrace",
+      "arguments": { "threadId": "{{thread}}" }
+    },
+    {
+      "type": "response",
+      "body": { "stackFrames": { "$array.prefix": [{ "id": "${{frame}}", "line": 4 }] } }
+    },
+    { "type": "request", "command": "scopes", "arguments": { "frameId": "{{frame}}" } },
+    {
+      "type": "response",
+      "body": {
+        "scopes": { "$array.contains": [{ "name": "Locals", "variablesReference": "${{locals}}" }] }
+      }
+    },
+    {
+      "type": "request",
+      "command": "variables",
+      "arguments": { "variablesReference": "{{locals}}" }
+    },
+    {
+      "type": "response",
+      "body": {
+        "variables": {
+          "$array.contains": [
+            { "name": "json", "variablesReference": 0 },
+            { "name": "items", "value": "list[2]", "variablesReference": "${{items}}" }
+          ]
+        }
+      }
+    },
+    {
+      "type": "request",
+      "command": "variables",
+      "arguments": { "variablesReference": "{{items}}" }
+    },
+    {
+      "type": "response",
+      "body": {
+        "variables": [
+          { "name": "[0]", "value": "1" },
+          { "name": "[1]", "value": "2" }
+        ]
+      }
+    },
+    {
+      "type": "request",
+      "command": "continue",
+      "arguments": { "threadId": "{{thread}}" }
+    }
+  ]
+}

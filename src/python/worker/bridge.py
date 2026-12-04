@@ -89,6 +89,11 @@ def container(value):
     if isinstance(value, dict):
         return f"dict[{len(value)}]", mapping_pairs(value), len(value), False
 
+    # A module's attributes are its whole namespace, imports included, so expanding one
+    # walks much of the standard library and uses up the node budget for a pause.
+    if isinstance(value, type(sys)):
+        return None
+
     attrs = object_attrs(value)
     if attrs is not None:
         label = f"{type(value).__name__}[{len(attrs)}]"
